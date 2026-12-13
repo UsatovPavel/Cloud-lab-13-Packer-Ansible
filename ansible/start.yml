@@ -1,0 +1,65 @@
+---
+- name: Start and verify the baked application
+  hosts: deployed
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Wait for SSH and Python
+      ansible.builtin.wait_for_connection:
+        timeout: 240
+
+    - name: Enable and start the services from the image
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - lab13-flask.service
+        - nginx.service
+
+    - name: Read OS version
+      ansible.builtin.command: lsb_release -ds
+      register: guest_os
+      changed_when: false
+
+    - name: Reboot for the optional persistence check
+      ansible.builtin.reboot:
+        reboot_timeout: 240
+      when: lab_reboot | default(false) | bool
+
+    - name: Read current boot ID
+      ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+      register: boot_id
+      changed_when: false
+
+    - name: Check both services after boot
+      ansible.builtin.command: systemctl is-active lab13-flask.service nginx.service
+      register: service_status
+      changed_when: false
+
+    - name: Check both services are enabled
+      ansible.builtin.command: systemctl is-enabled lab13-flask.service nginx.service
+      register: service_enabled
+      changed_when: false
+
+    - name: Check the application from outside the VM
+      ansible.builtin.uri:
+        url: "{{ app_url | default('http://' + ansible_host + '/') }}"
+        return_content: true
+      delegate_to: localhost
+      become: false
+      register: web
+      until: web.status == 200 and 'Cloud Lab 13' in web.content
+      retries: 15
+      delay: 3
+
+    - name: Show guest OS, service states and HTTP result
+      ansible.builtin.debug:
+        msg:
+          os: "{{ guest_os.stdout }}"
+          boot_id: "{{ boot_id.stdout }}"
+          services: "{{ service_status.stdout_lines }}"
+          enabled: "{{ service_enabled.stdout_lines }}"
+          http_status: "{{ web.status }}"
+          nginx: "{{ web.server | default('header unavailable') }}"
+          content: "{{ web.content }}"

@@ -1,0 +1,118 @@
+---
+- name: Deploy one Yandex Compute VM from the Packer image
+  hosts: localhost
+  gather_facts: false
+  vars:
+    lab_label: lab13-ami-usatov
+  tasks:
+    - name: Validate deployment variables
+      ansible.builtin.assert:
+        that:
+          - folder_id | length > 0
+          - subnet_id | length > 0
+          - security_group_id | length > 0
+          - image_id | length > 0
+          - vm_name is match('^[a-z][a-z0-9-]{0,62}$')
+
+    - name: Find a VM with the deployment name
+      ansible.builtin.command:
+        argv: [yc, compute, instance, list, --folder-id, "{{ folder_id }}", --format, json]
+      register: vm_list
+      changed_when: false
+
+    - name: Record the matching VM
+      ansible.builtin.set_fact:
+        existing_vms: "{{ (vm_list.stdout | from_json or []) | selectattr('name', 'equalto', vm_name) | list }}"
+
+    - name: Confirm that the name is available or belongs to this lab
+      ansible.builtin.assert:
+        that:
+          - existing_vms | length <= 1
+          - existing_vms | length == 0 or existing_vms[0].labels.lab | default('') == lab_label
+        fail_msg: This VM name already belongs to a different deployment.
+
+    - name: Create the VM and its boot disk from the Packer image
+      ansible.builtin.command:
+        argv:
+          - yc
+          - compute
+          - instance
+          - create
+          - --folder-id
+          - "{{ folder_id }}"
+          - --name
+          - "{{ vm_name }}"
+          - --zone
+          - "{{ zone }}"
+          - --platform
+          - standard-v3
+          - --cores
+          - '2'
+          - --core-fraction
+          - '20'
+          - --memory
+          - 2GB
+          - --labels
+          - "lab={{ lab_label }}"
+          - --create-boot-disk
+          - "name={{ vm_name }}-boot,type=network-ssd,image-id={{ image_id }},auto-delete=true"
+          - --network-interface
+          - "subnet-id={{ subnet_id }},nat-ip-version=ipv4,security-group-ids={{ security_group_id }}"
+          - --ssh-key
+          - "{{ ssh_key_file }}.pub"
+          - --format
+          - json
+      register: created_vm
+      when: existing_vms | length == 0
+
+    - name: Resolve the ID for the created or existing VM
+      ansible.builtin.set_fact:
+        vm_id: "{{ existing_vms[0].id if existing_vms else (created_vm.stdout | from_json).id }}"
+
+    - name: Verify the boot disk belongs to the requested image
+      ansible.builtin.command:
+        argv: [yc, compute, disk, get, --id, "{{ (existing_vms[0] if existing_vms else (created_vm.stdout | from_json)).boot_disk.disk_id }}", --format, json]
+      register: boot_disk
+      changed_when: false
+
+    - name: Confirm the source image ID
+      ansible.builtin.assert:
+        that: (boot_disk.stdout | from_json).source_image_id == image_id
+        fail_msg: The existing VM was created from a different image. Use a new vm_name for this image.
+
+    - name: Start an existing stopped VM
+      ansible.builtin.command:
+        argv: [yc, compute, instance, start, --id, "{{ vm_id }}"]
+      when: existing_vms | length == 1 and existing_vms[0].status == 'STOPPED'
+
+    - name: Wait for the VM to reach RUNNING
+      ansible.builtin.command:
+        argv: [yc, compute, instance, get, --id, "{{ vm_id }}", --format, json]
+      register: vm_status
+      until: (vm_status.stdout | from_json).status == 'RUNNING'
+      retries: 25
+      delay: 4
+      changed_when: false
+
+    - name: Read the public IP address
+      ansible.builtin.set_fact:
+        public_ip: "{{ (vm_status.stdout | from_json).network_interfaces[0].primary_v4_address.one_to_one_nat.address }}"
+
+    - name: Show VM identity and source image
+      ansible.builtin.debug:
+        msg: "VM {{ vm_name }} ({{ vm_id }}), boot image {{ image_id }}, IP {{ public_ip }}"
+
+    - name: Add the VM to the deployment inventory
+      ansible.builtin.add_host:
+        name: "{{ vm_name }}"
+        groups: deployed
+        ansible_host: "{{ public_ip }}"
+        ansible_user: yc-user
+        ansible_ssh_private_key_file: "{{ ssh_key_file }}"
+        ansible_ssh_common_args: >-
+          -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new
+          -o UserKnownHostsFile={{ (ssh_key_file | dirname + '/known_hosts') | quote }}
+      changed_when: false
+
+- name: Configure and verify the guest
+  ansible.builtin.import_playbook: start.yml

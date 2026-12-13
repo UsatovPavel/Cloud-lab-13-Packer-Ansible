@@ -1,0 +1,68 @@
+---
+- name: Install system packages
+  ansible.builtin.apt:
+    name:
+      - python3
+      - python3-flask
+      - gunicorn
+      - nginx
+    update_cache: true
+    install_recommends: false
+    state: present
+
+- name: Create the application directory
+  ansible.builtin.file:
+    path: /opt/lab13
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Copy the Flask application
+  ansible.builtin.copy:
+    src: app.py
+    dest: /opt/lab13/app.py
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install the Gunicorn service unit
+  ansible.builtin.copy:
+    src: lab13-flask.service
+    dest: /etc/systemd/system/lab13-flask.service
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install the Nginx site
+  ansible.builtin.copy:
+    src: lab13.nginx
+    dest: /etc/nginx/sites-available/lab13
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Remove the default Nginx site symlink
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+
+- name: Enable the lab site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/lab13
+    path: /etc/nginx/sites-enabled/lab13
+    state: link
+
+- name: Validate Nginx configuration
+  ansible.builtin.command: nginx -t
+  changed_when: false
+
+- name: Leave both services ready for the deployment playbook
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+    daemon_reload: true
+  loop:
+    - lab13-flask.service
+    - nginx.service

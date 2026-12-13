@@ -1,0 +1,8 @@
+---
+folder_id: "YOUR_YANDEX_CLOUD_FOLDER_ID"
+zone: "ru-central1-a"
+subnet_id: "YOUR_SUBNET_ID"
+security_group_id: "YOUR_SECURITY_GROUP_ID"
+image_id: "YOUR_PACKER_IMAGE_ID"
+vm_name: "lab13-ami-usatov-app"
+ssh_key_file: "{{ playbook_dir }}/../.lab/deploy"
